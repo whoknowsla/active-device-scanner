@@ -1,3 +1,5 @@
+import json
+import os
 import subprocess
 import sys
 
@@ -5,9 +7,10 @@ import active_device_scanner as scanner
 
 SIMULATED_PREFIX = "192.168.56"
 SIMULATED_ACTIVE_HOSTS = [4, 104, 204]
+SIMULATED_OUTPUT_FILE = "simulated_devices_04.json"
 CONNECTED_ROUTE = "192.168.56.0/24 dev vboxnet0 proto kernel scope link src 192.168.56.1\n"
 DISCONNECTED_ROUTE = "192.168.56.0/24 dev vboxnet0 proto kernel scope link src 192.168.56.1 linkdown\n"
-ROUTER_ROUTE = "192.168.56.0/24 via 192.168.1.1 dev eth0\n"
+ROUTER_ROUTE = "192.168.56.0/24 via 10.0.2.2 dev eth0\n"
 
 
 def simulate_command(return_code, output="", error_output=""):
@@ -142,6 +145,36 @@ def test_main_sends_no_ping_when_subnet_is_not_connected():
 def test_main_returns_130_after_keyboard_interruption():
     simulate_failure(KeyboardInterrupt())
     assert scanner.main(["active_device_scanner.py", "192.168.56.0/24"]) == 130
+
+
+def read_and_delete(file_name):
+    with open(file_name) as json_file:
+        content = json_file.read()
+    os.remove(file_name)
+    return content
+
+
+def test_results_are_saved_as_a_simple_json_array():
+    scanner.save_results(["192.168.56.4", "192.168.56.104"], SIMULATED_OUTPUT_FILE)
+    assert read_and_delete(SIMULATED_OUTPUT_FILE) == '[\n    "192.168.56.4",\n    "192.168.56.104"\n]\n'
+
+
+def test_no_active_devices_gives_an_empty_json_array():
+    scanner.save_results([], SIMULATED_OUTPUT_FILE)
+    assert json.loads(read_and_delete(SIMULATED_OUTPUT_FILE)) == []
+
+
+def test_file_writing_error_is_reported():
+    message = error_message(scanner.save_results, [], "missing_folder/simulated_devices_04.json")
+    assert message == "Cannot write missing_folder/simulated_devices_04.json: No such file or directory"
+
+
+def test_main_saves_only_active_devices():
+    simulate_network()
+    scanner.OUTPUT_FILE = SIMULATED_OUTPUT_FILE
+    assert scanner.main(["active_device_scanner.py", "192.168.56.0/24"]) == 0
+    saved_devices = json.loads(read_and_delete(SIMULATED_OUTPUT_FILE))
+    assert saved_devices == ["192.168.56.4", "192.168.56.104", "192.168.56.204"]
 
 
 def run_tests():

@@ -1,6 +1,9 @@
+import json
 import re
 import subprocess
 import sys
+
+OUTPUT_FILE = "active_devices_04.json"
 
 
 def get_network_prefix(subnet):
@@ -55,6 +58,15 @@ def find_active_devices(network_prefix):
     return active_devices
 
 
+def save_results(active_devices, file_name):
+    try:
+        with open(file_name, "w") as output_file:
+            json.dump(active_devices, output_file, indent=4)
+            output_file.write("\n")
+    except OSError as error:
+        raise RuntimeError(f"Cannot write {file_name}: {error.strerror}")
+
+
 def main(arguments):
     if len(arguments) != 2:
         print("Usage: python3 active_device_scanner.py 192.168.56.0/24", file=sys.stderr)
@@ -64,6 +76,7 @@ def main(arguments):
         check_direct_connection(network_prefix)
         print(f"Checking 254 addresses in {network_prefix}.0/24. This can take about 4 minutes.")
         active_devices = find_active_devices(network_prefix)
+        save_results(active_devices, OUTPUT_FILE)
     except ValueError as error:
         print(f"Invalid input: {error}", file=sys.stderr)
         return 2
@@ -74,6 +87,7 @@ def main(arguments):
         print("Stopped by the user.", file=sys.stderr)
         return 130
     print(f"Active devices found: {len(active_devices)}")
+    print(f"Results saved to {OUTPUT_FILE}")
     return 0
 
 
