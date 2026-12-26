@@ -1,6 +1,54 @@
+import subprocess
 import sys
 
 import active_device_scanner as scanner
+
+SIMULATED_PREFIX = "192.168.56"
+SIMULATED_ACTIVE_HOSTS = [4, 104, 204]
+CONNECTED_ROUTE = "192.168.56.0/24 dev vboxnet0 proto kernel scope link src 192.168.56.1\n"
+DISCONNECTED_ROUTE = "192.168.56.0/24 dev vboxnet0 proto kernel scope link src 192.168.56.1 linkdown\n"
+ROUTER_ROUTE = "192.168.56.0/24 via 192.168.1.1 dev eth0\n"
+
+
+def simulate_command(return_code, output="", error_output=""):
+    sent_commands = []
+
+    def simulated_run(command, **options):
+        sent_commands.append(command)
+        return subprocess.CompletedProcess(command, return_code, output, error_output)
+
+    subprocess.run = simulated_run
+    return sent_commands
+
+
+def simulate_network(route_output=CONNECTED_ROUTE):
+    sent_commands = []
+
+    def simulated_run(command, **options):
+        sent_commands.append(command)
+        if command[0] == "ip":
+            return subprocess.CompletedProcess(command, 0, route_output, "")
+        host_number = int(command[-1].split(".")[3])
+        return_code = 0 if host_number in SIMULATED_ACTIVE_HOSTS else 1
+        return subprocess.CompletedProcess(command, return_code, "", "")
+
+    subprocess.run = simulated_run
+    return sent_commands
+
+
+def simulate_failure(error):
+    def simulated_run(command, **options):
+        raise error
+
+    subprocess.run = simulated_run
+
+
+def error_message(function, *arguments):
+    try:
+        function(*arguments)
+    except RuntimeError as error:
+        return str(error)
+    return None
 
 
 def is_rejected(subnet):
@@ -39,8 +87,66 @@ def test_main_returns_2_for_wrong_input():
     assert scanner.main(["active_device_scanner.py", "192.168.56.0/24", "extra"]) == 2
 
 
+def test_connected_subnet_is_accepted():
+    simulate_command(0, CONNECTED_ROUTE)
+    assert error_message(scanner.check_direct_connection, SIMULATED_PREFIX) is None
+
+
+def test_subnets_that_are_not_directly_connected_are_refused():
+    for route_output in ["", DISCONNECTED_ROUTE, ROUTER_ROUTE]:
+        simulate_command(0, route_output)
+        message = error_message(scanner.check_direct_connection, SIMULATED_PREFIX)
+        assert message is not None and "not directly connected" in message, route_output
+
+
+def test_failed_route_command_is_reported():
+    simulate_command(1, "", "simulated ip error")
+    assert "simulated ip error" in error_message(scanner.check_direct_connection, SIMULATED_PREFIX)
+
+
+def test_missing_command_is_reported():
+    simulate_failure(FileNotFoundError(2, "No such file or directory"))
+    assert error_message(scanner.run_command, ["ping"]) == "Cannot run ping: No such file or directory"
+
+
+def test_ping_return_codes():
+    simulate_command(0)
+    assert scanner.is_device_active("192.168.56.4") is True
+    simulate_command(1)
+    assert scanner.is_device_active("192.168.56.5") is False
+    simulate_command(2, "", "simulated ping error")
+    assert "simulated ping error" in error_message(scanner.is_device_active, "192.168.56.6")
+
+
+def test_each_usable_address_gets_one_ping():
+    sent_commands = simulate_network()
+    scanner.find_active_devices(SIMULATED_PREFIX)
+    pinged_addresses = [command[-1] for command in sent_commands]
+    assert pinged_addresses == [f"192.168.56.{number}" for number in range(1, 255)]
+    for command in sent_commands:
+        assert command[0] == "ping"
+        assert command[command.index("-c") + 1] == "1"
+
+
+def test_active_devices_are_found_in_numeric_order():
+    simulate_network()
+    assert scanner.find_active_devices(SIMULATED_PREFIX) == ["192.168.56.4", "192.168.56.104", "192.168.56.204"]
+
+
+def test_main_sends_no_ping_when_subnet_is_not_connected():
+    sent_commands = simulate_network(route_output="")
+    assert scanner.main(["active_device_scanner.py", "192.168.56.0/24"]) == 1
+    assert [command[0] for command in sent_commands] == ["ip"]
+
+
+def test_main_returns_130_after_keyboard_interruption():
+    simulate_failure(KeyboardInterrupt())
+    assert scanner.main(["active_device_scanner.py", "192.168.56.0/24"]) == 130
+
+
 def run_tests():
     failed_tests = 0
+    print("Simulated test data only. No real ping is sent.")
     for name, test in list(globals().items()):
         if name.startswith("test_"):
             try:

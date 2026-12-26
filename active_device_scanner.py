@@ -1,4 +1,5 @@
 import re
+import subprocess
 import sys
 
 
@@ -19,16 +20,60 @@ def get_network_prefix(subnet):
     return f"{first}.{second}.{third}"
 
 
+def run_command(command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True)
+    except OSError as error:
+        raise RuntimeError(f"Cannot run {command[0]}: {error.strerror}")
+
+
+def check_direct_connection(network_prefix):
+    subnet = f"{network_prefix}.0/24"
+    result = run_command(["ip", "-4", "route", "show", subnet])
+    if result.returncode != 0:
+        raise RuntimeError(f"Cannot read network routes: {result.stderr.strip()}")
+    if "scope link" not in result.stdout or "linkdown" in result.stdout:
+        raise RuntimeError(f"This computer is not directly connected to {subnet}")
+
+
+def is_device_active(address):
+    result = run_command(["ping", "-n", "-c", "1", "-W", "1", address])
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    raise RuntimeError(f"Ping failed for {address}: {result.stderr.strip()}")
+
+
+def find_active_devices(network_prefix):
+    active_devices = []
+    for host_number in range(1, 255):
+        address = f"{network_prefix}.{host_number}"
+        if is_device_active(address):
+            print(f"Active device: {address}")
+            active_devices.append(address)
+    return active_devices
+
+
 def main(arguments):
     if len(arguments) != 2:
         print("Usage: python3 active_device_scanner.py 192.168.56.0/24", file=sys.stderr)
         return 2
     try:
         network_prefix = get_network_prefix(arguments[1])
+        check_direct_connection(network_prefix)
+        print(f"Checking 254 addresses in {network_prefix}.0/24. This can take about 4 minutes.")
+        active_devices = find_active_devices(network_prefix)
     except ValueError as error:
         print(f"Invalid input: {error}", file=sys.stderr)
         return 2
-    print(f"Subnet accepted: {network_prefix}.0/24")
+    except RuntimeError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped by the user.", file=sys.stderr)
+        return 130
+    print(f"Active devices found: {len(active_devices)}")
     return 0
 
 
